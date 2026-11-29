@@ -519,6 +519,37 @@ footer .small{font-size:10px;letter-spacing:0.3em;margin-top:20px;opacity:0.8;fo
   font-family:var(--font);font-size:13px;
 }
 
+/* 고강해 접수 직후 리포트 제안 — 감사 문구 아래 카드 하나. 거절 버튼은 링크처럼 낮춰 둔다 */
+.offer-box{max-width:440px;}
+.offer-box .offer-thanks{font-size:14px;margin-bottom:18px;opacity:.85;}
+.offer-card{border:1px solid rgba(90,77,122,0.22);border-top:3px solid #B7A7D6;border-radius:10px;padding:22px 20px;background:#fff;text-align:left;}
+.offer-eyebrow{font-size:11px;letter-spacing:2px;color:#5a4d7a;margin-bottom:8px;}
+.offer-card h3{font-weight:300;font-size:19px;line-height:1.5;color:var(--ink);margin-bottom:10px;word-break:keep-all;}
+.offer-card p{font-size:14px;line-height:1.8;color:var(--deep);margin-bottom:14px;text-align:left;word-break:keep-all;}
+.offer-price{font-size:15px;margin-bottom:16px;}
+.offer-price s{opacity:.45;margin-right:6px;}
+.offer-price strong{font-weight:600;font-size:20px;color:var(--ink);}
+.offer-card .btn-primary.full{display:block;text-align:center;text-decoration:none;}
+.offer-skip{margin-top:14px;background:none;border:none;font-size:13px;color:var(--deep);opacity:.6;text-decoration:underline;cursor:pointer;}
+.story-link-banner{margin-bottom:22px;padding:14px 18px;border-radius:10px;background:rgba(183,167,214,0.14);border-left:3px solid #B7A7D6;font-size:14px;line-height:1.8;color:var(--deep);word-break:keep-all;}
+
 /* 하단 사업자 정보: 휴대폰에서 항목이 중간에 끊기지 않게 */
 .footer-biz{word-break:keep-all;}
 .footer-biz .nw{white-space:nowrap;}
+
+/* 적립금 코드 (2026-11-29) — 신청서 칸 + 관리자 발급 */
+.credit-field .credit-opt{font-weight:400;opacity:.6;font-size:12px;}
+.credit-row{display:flex;gap:8px;}
+.credit-row input{flex:1;min-width:0;text-transform:uppercase;letter-spacing:.04em;}
+.credit-apply{flex:none;padding:0 18px;border-radius:999px;border:1px solid #74639D;background:#fff;color:#5a4d7a;font:inherit;font-size:14px;cursor:pointer;}
+.credit-apply:disabled{opacity:.5;cursor:default;}
+.credit-msg{margin-top:6px;font-size:13px;min-height:0;color:var(--deep);word-break:keep-all;}
+.credit-msg.ok{color:#1a7a4a;}
+.credit-msg.err{color:#a0522d;}
+.price-line .credit-line{display:block;margin-top:6px;font-size:14px;color:var(--deep);}
+.price-line .credit-line strong{font-size:16px;}
+.credit-issue{border:1px solid rgba(90,77,122,0.22);border-radius:10px;padding:16px;margin-bottom:16px;background:#fff;display:flex;flex-direction:column;gap:8px;}
+.credit-issue-title{font-weight:600;font-size:14px;}
+.credit-issue-row{display:flex;gap:8px;flex-wrap:wrap;}
+.credit-issue input{flex:1;min-width:140px;padding:9px 12px;border:1px solid rgba(13,20,36,0.2);border-radius:8px;font:inherit;font-size:14px;}
+.credit-issue .mini-btn{align-self:flex-start;}

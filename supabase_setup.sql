@@ -343,3 +343,67 @@ grant execute on function public.attach_story_report(uuid, text) to anon, authen
 --       Email: mira@mirahuve.com  /  비밀번호 설정  /  "Auto Confirm User" 체크
 --  ② 사이트에서 푸터 '관리자' → 이메일·비밀번호로 로그인
 -- ============================================================
+
+-- ============================================================
+--  8) 리포트 퍼널 (2026-10-17) — 고강해 접수 직후 리포트 제안
+-- ============================================================
+-- 진단코드(50,000원)를 산 사연자가 리포트를 30,000원에 더한 주문 — 근거가 된 사연 결제ID
+alter table public.report_orders add column if not exists story_payment_id text;
+create index if not exists idx_report_story_payment on public.report_orders (story_payment_id);
+
+-- [선택] 광고성 정보(이메일) 수신 동의 — 정보통신망법상 광고 메일은 이 동의가 있는 사람에게만 보낸다
+alter table public.story_submissions add column if not exists consent_marketing boolean not null default false;
+-- ============================================================
+--  9) 적립금 코드 (2026-11-29) — 회원가입 없이 코드로 운영
+-- ============================================================
+-- 회원가입 없이 운영하는 적립금. 사람마다 무작위 코드를 하나 발급하고,
+-- 고객은 신청서의 '적립금 코드' 칸에 넣어 쓴다. 1회 전액 사용 · 유효기간 1년.
+-- 첫 용도: 고강해 무료 추첨 당첨자가 이미 리포트를 샀다면 코드 값 50,000원을 적립금으로 준다.
+create table if not exists public.credits (
+  id uuid primary key default gen_random_uuid(),
+  code text not null unique,                 -- 예: MH-7KQ2-X9PD (대문자)
+  amount int not null check (amount > 0),
+  recipient_name text,
+  recipient_email text,
+  reason text,
+  story_id uuid,                             -- 고강해 당첨에서 나온 적립금이면 그 사연
+  issued_at timestamptz not null default now(),
+  expires_at timestamptz not null default (now() + interval '1 year'),
+  used_at timestamptz,
+  used_kind text,                            -- booking · report · pair
+  used_payment_id text,
+  memo text
+);
+alter table public.credits enable row level security;
+
+drop policy if exists "admin full access credits" on public.credits;
+create policy "admin full access credits"
+  on public.credits for all
+  to authenticated
+  using (true) with check (true);
+-- anon 은 credits 를 직접 읽거나 쓰지 못한다. 코드 확인은 아래 함수로만.
+
+-- 신청서의 '적용' 버튼용 — 코드가 지금 쓸 수 있으면 금액·만료일만 돌려준다(이름·이메일은 안 준다)
+create or replace function public.credit_check(p_code text)
+returns table (amount int, expires_at timestamptz)
+language sql
+security definer
+set search_path = public
+as $$
+  select c.amount, c.expires_at
+  from public.credits c
+  where c.code = upper(trim(p_code))
+    and c.used_at is null
+    and c.expires_at > now()
+  limit 1
+$$;
+revoke all on function public.credit_check(text) from public;
+grant execute on function public.credit_check(text) to anon, authenticated;
+
+-- 주문에 쓴 적립금 기록 (결제 서버 verify-payment 가 채운다)
+alter table public.bookings           add column if not exists credit_code text;
+alter table public.bookings           add column if not exists credit_amount int not null default 0;
+alter table public.report_orders      add column if not exists credit_code text;
+alter table public.report_orders      add column if not exists credit_amount int not null default 0;
+alter table public.pair_report_orders add column if not exists credit_code text;
+alter table public.pair_report_orders add column if not exists credit_amount int not null default 0;

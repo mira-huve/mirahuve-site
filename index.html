@@ -6,7 +6,7 @@
 <title>MIRA HUVE · 강점으로 나의 세상을 바꾸다</title>
 <meta name="description" content="갤럽 CliftonStrengths 기반 강점 코칭. 개인·연인·부부·청소년·학부모 상담, 팀 워크숍. 당신 안에 이미 있는 강점을 발견하세요. MIRA HUVE.">
 <link rel="preconnect" href="https://cdn.jsdelivr.net">
-<link rel="stylesheet" href="style.css?v=20260912a">
+<link rel="stylesheet" href="style.css?v=20261129a">
 <style>
 /* ▼ 히어로 섹션에만 골드 강조색을 적용 — 나머지 페이지·섹션은 style.css의 라벤더(:root) 유지 */
 .hero{--gold:#d4a574;--gold-light:#f4d9a8;--rust:#a0522d;}
@@ -499,6 +499,7 @@
         <button class="atab" data-tab="reports">리포트 주문</button>
         <button class="atab" data-tab="pairReports">관계 리포트 주문</button>
         <button class="atab" data-tab="stories">고강해 사연</button>
+        <button class="atab" data-tab="credits">적립금</button>
         <button class="atab" data-tab="blocks">시간 차단</button>
       </div>
 
@@ -553,6 +554,22 @@
         <div class="booking-list" id="storyList"><p class="muted">불러오는 중…</p></div>
       </div>
 
+      <!-- 적립금 -->
+      <div class="admin-panel" id="panelCredits" hidden>
+        <div class="credit-issue">
+          <div class="credit-issue-title">적립금 코드 발급</div>
+          <div class="credit-issue-row">
+            <input id="ciName" type="text" placeholder="받는 분 이름(호칭)">
+            <input id="ciEmail" type="email" placeholder="이메일">
+            <input id="ciAmount" type="number" value="50000" step="1000" min="1000" aria-label="금액(원)">
+          </div>
+          <input id="ciReason" type="text" placeholder="발급 사유 (예: 고강해 추첨 당첨 — 이미 리포트 구매)">
+          <button class="mini-btn" id="ciIssue" type="button">발급하고 안내 메일 쓰기</button>
+          <p class="muted" id="ciMsg"></p>
+        </div>
+        <div class="booking-list" id="creditList"><p class="muted">불러오는 중…</p></div>
+      </div>
+
       <!-- 시간 차단 -->
       <div class="admin-panel" id="panelBlocks" hidden>
         <div class="cal-head">
@@ -591,6 +608,6 @@
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script src="https://cdn.portone.io/v2/browser-sdk.js"></script>
-<script src="app.js?v=20260912a"></script>
+<script src="app.js?v=20261129a"></script>
 </body>
 </html>

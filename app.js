@@ -46,6 +46,26 @@ function stashPendingOrder(kind, row){ try{ sessionStorage.setItem(PENDING_ORDER
 function readPendingOrder(){ try{ return JSON.parse(sessionStorage.getItem(PENDING_ORDER_KEY)||'null'); }catch(e){ return null; } }
 function clearPendingOrder(){ try{ sessionStorage.removeItem(PENDING_ORDER_KEY); }catch(e){} }
 
+/* ---- 고강해 → 리포트 연결 ----
+   사연 접수 직후 리포트를 제안하고, 신청 페이지로 넘어갈 때 다시 입력·업로드하지 않도록
+   필요한 값만 sessionStorage 로 넘긴다(같은 탭·같은 출처에서만 읽힌다).
+     { entry, email, name?, phone?, report_path?(has_report), story_payment_id?(paid) } */
+const STORY_HANDOFF_KEY = 'mh_story_handoff';
+function stashStoryHandoff(h){ try{ sessionStorage.setItem(STORY_HANDOFF_KEY, JSON.stringify(h)); }catch(e){} }
+function readStoryHandoff(){ try{ return JSON.parse(sessionStorage.getItem(STORY_HANDOFF_KEY)||'null'); }catch(e){ return null; } }
+function clearStoryHandoff(){ try{ sessionStorage.removeItem(STORY_HANDOFF_KEY); }catch(e){} }
+
+/* 리포트 접수 완료 안내 — 고강해 연계 주문이면 코드는 사연 쪽에서 이미 나가므로 문구가 다르다 */
+function reportOkText(row){
+  if(row.story_payment_id)
+    return '결제가 완료되어 리포트가 추가되었습니다. 고강해로 보내드리는 진단 코드로 진단을 마치고 결과지를 올려주시면, 다음날 리포트를 보내드릴게요. 감사합니다.';
+  if(row.has_report)
+    return '리포트 신청이 접수되었습니다. 업로드해 주신 결과지를 바탕으로 다음날 리포트를 보내드릴게요. 감사합니다.';
+  return PAYMENT_ENABLED
+    ? '결제가 완료되어 리포트 신청이 접수되었습니다. 강점 진단 테스트 코드를 곧 보내드릴게요. 감사합니다.'
+    : '리포트 신청이 접수되었습니다. 강점 진단 테스트 코드를 곧 보내드릴게요. 감사합니다.';
+}
+
 async function handlePaymentRedirect(){
   const params = new URLSearchParams(location.search);
   const paymentId = params.get('paymentId');
@@ -66,21 +86,21 @@ async function handlePaymentRedirect(){
     await verifyAndSave(pending.kind, row);   // 서버가 포트원 결제 확인 후 저장
     if(pending.kind==='booking') slotCache.delete(row.booking_date);
     clearPendingOrder();
+    if(pending.kind==='report') clearStoryLink();
     const okText = pending.kind==='story'
       ? storyStatusText('paid')
       : pending.kind==='booking'
       ? '결제가 완료되어 예약이 접수되었습니다. 확정 안내 메일을 곧 보내드릴게요. 감사합니다.'
       : pending.kind==='report'
-        ? (row.has_report
-          ? '리포트 신청이 접수되었습니다. 업로드해 주신 결과지를 바탕으로 다음날 리포트를 보내드릴게요. 감사합니다.'
-          : '결제가 완료되어 리포트 신청이 접수되었습니다. 강점 진단 테스트 코드를 곧 보내드릴게요. 감사합니다.')
+        ? reportOkText(row)
         : '결제가 완료되어 관계 리포트 신청이 접수되었습니다. 필요한 분께는 강점 진단 테스트 코드를 곧 보내드릴게요. 감사합니다.';
     if(msg){
       msg.className='form-msg ok';
       msg.textContent = okText;
       msg.scrollIntoView({ block:'center' });
     }
-    showNotice(okText);
+    if(pending.kind==='story') showStoryOffer('paid', storyHandoffFrom('paid', row));
+    else showNotice(okText);
   }catch(err){
     console.error(err);
     if(msg){
@@ -124,6 +144,73 @@ async function verifyAndSave(kind, row){
   return true;
 }
 
+/* ---- 적립금 코드 (2026-11-29) ----
+   회원가입 없이 운영한다. 사람마다 무작위 코드(MH-XXXX-XXXX)를 발급하고, 신청서의 '적립금 코드' 칸에 넣어 쓴다.
+   1회 전액 사용 · 유효기간 1년 · 결제 금액이 적립금보다 큰 주문에만. 최종 판정은 verify-payment 가 다시 한다. */
+const creditState = { booking:null, report:null, pair:null };   // kind -> { code, amount, expires_at }
+const normCreditCode = v => String(v||'').trim().toUpperCase().replace(/\s+/g,'');
+function creditOff(kind){ return creditState[kind]?.amount || 0; }
+
+function mountCreditField(kind, anchorSel, onChange){
+  const anchor = $(anchorSel);
+  if(!anchor || $(`#credit_${kind}`)) return;
+  const wrap = document.createElement('div');
+  wrap.className = 'field credit-field';
+  wrap.innerHTML = `<label for="credit_${kind}">적립금 코드 <span class="credit-opt">(받으신 분만)</span></label>
+    <div class="credit-row">
+      <input id="credit_${kind}" type="text" placeholder="예: MH-7KQ2-X9PD" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false">
+      <button type="button" class="credit-apply">적용</button>
+    </div>
+    <p class="credit-msg" aria-live="polite"></p>`;
+  anchor.before(wrap);
+  const input = wrap.querySelector('input'), btn = wrap.querySelector('.credit-apply'), msg = wrap.querySelector('.credit-msg');
+  const setMsg = (t, ok) => { msg.textContent = t; msg.className = 'credit-msg' + (ok===true ? ' ok' : ok===false ? ' err' : ''); };
+  const apply = async ()=>{
+    const code = normCreditCode(input.value);
+    creditState[kind] = null; onChange();
+    if(!code){ setMsg(''); return; }
+    if(!CONFIGURED || !sbAnon){ setMsg('지금은 적립금을 확인할 수 없어요. 잠시 후 다시 시도해 주세요.', false); return; }
+    btn.disabled = true; setMsg('확인 중…');
+    try{
+      const { data, error } = await sbAnon.rpc('credit_check', { p_code: code });
+      if(error) throw error;
+      const c = data && data[0];
+      if(!c){ setMsg('쓸 수 없는 코드예요. 코드를 다시 확인해 주세요. (이미 쓰였거나 기간이 지난 코드일 수 있어요)', false); return; }
+      input.value = code;
+      creditState[kind] = { code, amount: c.amount, expires_at: c.expires_at };
+      setMsg(`${won(c.amount)} 적립금이 적용됐어요. (사용기한 ${String(c.expires_at).slice(0,10)})`, true);
+    }catch(e){ console.error(e); setMsg('확인 중 오류가 났어요. 잠시 후 다시 시도해 주세요.', false); }
+    finally{ btn.disabled = false; onChange(); }
+  };
+  btn.addEventListener('click', apply);
+  input.addEventListener('keydown', e=>{ if(e.key==='Enter'){ e.preventDefault(); apply(); } });
+  input.addEventListener('input', ()=>{ if(creditState[kind]){ creditState[kind] = null; setMsg(''); onChange(); } });
+}
+
+/* 미리보기 아래에 붙는 한 줄 — total 은 적립금 빼기 전 금액 */
+function creditPreviewHtml(kind, total){
+  const c = creditState[kind];
+  if(!c) return '';
+  if(total <= c.amount) return `<span class="save-hint">적립금은 결제 금액이 ${won(c.amount)}보다 큰 신청에 쓸 수 있어요.</span>`;
+  return `<span class="credit-line">적립금 −${won(c.amount)} → 결제 금액 <strong>${won(total - c.amount)}</strong></span>`;
+}
+
+/* 제출 직전 — 쓸 수 있으면 row 에 코드를 담고 실제 결제 금액을 돌려준다. 못 쓰면 오류 문구를 던진다 */
+function applyCreditToRow(kind, row, total){
+  const c = creditState[kind];
+  if(!c) return total;
+  if(total <= c.amount) throw new Error('CREDIT_TOO_BIG');
+  row.credit_code = c.code;
+  row.credit_amount = c.amount;
+  return total - c.amount;
+}
+
+function resetCreditField(kind){
+  creditState[kind] = null;
+  const i = $(`#credit_${kind}`); if(i) i.value = '';
+  const m = i?.closest('.credit-field')?.querySelector('.credit-msg'); if(m){ m.textContent=''; m.className='credit-msg'; }
+}
+
 /* ---- Supabase 연결 ----
    sbClient : 관리자용 — 로그인 세션을 저장·복원한다.
    sbAnon   : 공개 신청 폼용 — 세션을 물려받지 않고 항상 익명(anon)으로 요청한다.
@@ -155,6 +242,7 @@ const REPORT_DISCOUNT = 40; // 결과지 업로드 시 할인율(%)
 const REPORT_BASE_PRICE = 80000;       // 기본 리포트(강점총평+커리어+관계+팀·리더십+의사결정) 정상가 100,000원 → 할인
 const REPORT_BASE_PRICE_ORIG = 100000;
 const REPORT_BASE_PRICE_WITH_REPORT = 40000; // 기존 강점(34개) 결과지 업로드 시 기본 리포트 가격 — 추가 옵션 가격은 동일
+const REPORT_STORY_UPGRADE_PRICE = 30000;    // 고강해에서 진단 코드(50,000원)를 산 사람이 리포트를 더할 때 — 80,000 − 50,000. verify-payment 와 같아야 한다
 /* 추가 옵션(페르소나) 가격 — 선택한 총 개수에 따라 개당 단가가 정해진다(전체 개수에 동일 단가 적용).
    1개 선택: 개당 10,000원 · 2개: 개당 7,000원 · 3개: 개당 6,000원 · 4개 이상: 개당 5,000원. */
 const REPORT_OPTION_NOMINAL_PRICE = 10000;          // 정가 비교용(할인 전 기준가), 개당
@@ -368,6 +456,29 @@ const db = {
     const { error } = await sbClient.from('story_submissions').update(patch).eq('id',id);
     if(error) throw error;
     },
+  async listCredits(){
+    if(!CONFIGURED) return [];
+    const { data, error } = await sbClient.from('credits').select('*').order('issued_at',{ascending:false});
+    if(error) throw error;
+    return data||[];
+  },
+  async createCredit(row){
+    const { data, error } = await sbClient.from('credits').insert([row]).select('*');
+    if(error) throw error;
+    return data[0];
+  },
+  // 고강해 당첨자가 이미 리포트를 샀는지 보려고 — 결제완료 주문의 이메일만 가져온다
+  async paidOrderEmails(){
+    if(!CONFIGURED) return new Set();
+    const [r, p] = await Promise.all([
+      sbClient.from('report_orders').select('customer_email').eq('payment_status','paid'),
+      sbClient.from('pair_report_orders').select('person1_email,person2_email').eq('payment_status','paid')
+    ]);
+    const set = new Set();
+    (r.data||[]).forEach(o=> o.customer_email && set.add(o.customer_email.trim().toLowerCase()));
+    (p.data||[]).forEach(o=> [o.person1_email,o.person2_email].forEach(e=> e && set.add(e.trim().toLowerCase())));
+    return set;
+  },
   // 재업로드 링크 화면용 — 호칭·단계만 돌려주는 security definer 함수
   async storyByToken(token){
     if(!CONFIGURED) return null;
@@ -466,6 +577,7 @@ function initBooking(){
   });
   $('#bReportFile').addEventListener('change', updatePricePreview);
 
+  mountCreditField('booking', '#pricePreview', updatePricePreview);
   $('#bookingForm').addEventListener('submit', submitBooking);
 
   // 결제 활성화 시 버튼 문구 변경 (이니시스 결제창 안에서 카드 선택)
@@ -495,6 +607,7 @@ function updatePricePreview(){
   } else {
     box.innerHTML = `상담비 <strong>${won(base)}</strong>`;
   }
+  box.innerHTML += creditPreviewHtml('booking', final);
 }
 
 function selectService(key){
@@ -628,6 +741,9 @@ async function submitBooking(ev){
   if(!row.customer_name || !row.customer_phone || !row.customer_email){
     return fail(msg,'이름·연락처·이메일을 모두 입력해 주세요.');
   }
+  let payAmount;
+  try{ payAmount = applyCreditToRow('booking', row, final); }
+  catch(e){ return fail(msg,`적립금은 결제 금액이 ${won(creditOff('booking'))}보다 큰 신청에 쓸 수 있어요. 적립금 코드를 지우고 신청해 주세요.`); }
 
   const btn = $('#submitBtn'); btn.disabled=true; btn.textContent='접수 중…';
   try{
@@ -644,7 +760,7 @@ async function submitBooking(ev){
       stashPendingOrder('booking', row);   // 모바일 리다이렉트 복귀용
       try{
         const pay = await requestPortonePayment({
-          amount: final, orderName: svc.label,
+          amount: payAmount, orderName: svc.label,
           customer: { name: row.customer_name, phone: row.customer_phone, email: row.customer_email }
         });
         row.payment_id = pay.paymentId;
@@ -674,6 +790,7 @@ async function submitBooking(ev){
         : '예약이 접수되었습니다. 확정 안내 메일을 곧 보내드릴게요. 감사합니다.');
     showNotice(msg.textContent);
     $('#bookingForm').reset();
+    resetCreditField('booking');
     $('#reportUploadWrap').hidden = true;
     $('#pricePreview').hidden = true;
     state.service=state.date=state.time=null;
@@ -765,6 +882,8 @@ function initReportOrder(){
     updateReportPricePreview();
   });
 
+  applyStoryHandoff();
+  mountCreditField('report', '#reportPricePreview', updateReportPricePreview);
   updateReportPricePreview();
   $('#reportOrderForm').addEventListener('submit', submitReportOrder);
   const sb = $('#reportSubmitBtn'); if(sb) sb.textContent = REPORT_SUBMIT_LABEL;
@@ -799,16 +918,73 @@ function renderCustomPersonaList(){
 
 function reportPersonaCount(){ return reportState.personas.size + reportState.customList.length; }
 
+/* 고강해에서 넘어온 신청 — has_report 면 사연에 올린 결과지를 그대로 쓰고,
+   paid 면 이미 결제한 진단 코드 값을 빼 준다(서버가 사연 결제를 다시 확인한다). */
+let reportStoryLink = null;
+
+function applyStoryHandoff(){
+  if(new URLSearchParams(location.search).get('from') !== 'story') return;
+  const h = readStoryHandoff();
+  if(!h) return;
+  if(h.entry === 'has_report' && !h.report_path) return;
+  if(h.entry === 'paid' && !h.story_payment_id) return;
+  reportStoryLink = h;
+  if(h.email) $('#rEmail').value = h.email;
+  if(h.name)  $('#rName').value  = h.name;
+  if(h.phone) $('#rPhone').value = h.phone;
+
+  const banner = document.createElement('div');
+  banner.className = 'story-link-banner';
+  banner.id = 'storyLinkBanner';
+  banner.innerHTML = h.entry === 'has_report'
+    ? `<b>고강해에 올려주신 결과지로 진행합니다.</b> 파일을 다시 올리실 필요 없이, 다음날 리포트를 보내드려요.`
+    : h.entry === 'paid'
+    ? `<b>진단 코드를 이미 결제하셨어요.</b> 코드 값을 빼고 리포트만 <b>${won(REPORT_STORY_UPGRADE_PRICE)}</b>에 더해 드립니다. 코드는 고강해 안내 메일로 갑니다.`
+    : `<b>고강해 이야기는 그대로 접수되어 있어요.</b> 추첨과 영상 선정 대상에서 빠지지 않습니다.`;
+  // 맨 위(제목 아래)에 둔다 — 일반 안내('코드를 보내드립니다')보다 먼저 읽혀야 한다
+  $('#reportApply .section-title').after(banner);
+  if(h.entry === 'has_report' || h.entry === 'paid'){
+    $$('#reportApply > .booking-note').forEach(n=> n.hidden = true);   // 코드 발송 안내는 이 경로에 맞지 않는다
+    if(h.entry === 'has_report'){ const rp = $('#reportApply .report-process'); if(rp) rp.hidden = true; }   // 코드·테스트 단계가 없다
+    const pkg = $('#reportApply .report-package');
+    if(pkg) pkg.innerHTML = h.entry === 'paid'
+      ? `<s>${won(REPORT_BASE_PRICE)}</s> <strong>${won(REPORT_STORY_UPGRADE_PRICE)}</strong>`
+      : `<s>${won(REPORT_BASE_PRICE_ORIG)}</s> <strong>${won(REPORT_BASE_PRICE_WITH_REPORT)}</strong>`;
+  }
+
+  // 결과지 여부는 이미 정해졌으므로 직접 고르는 칸을 숨긴다
+  if(h.entry === 'has_report' || h.entry === 'paid'){
+    $('#rHasReport').checked = false;
+    $('#rHasReport').closest('.field').hidden = true;
+    $('#rReportUploadWrap').hidden = true;
+  }
+}
+
+function clearStoryLink(){
+  clearStoryHandoff();
+  if(!reportStoryLink) return;
+  reportStoryLink = null;
+  $('#storyLinkBanner')?.remove();
+  const f = $('#rHasReport')?.closest('.field'); if(f) f.hidden = false;
+}
+
+function reportHasReport(){ return reportStoryLink?.entry === 'has_report' || $('#rHasReport').checked; }
+function reportBasePrice(){
+  if(reportStoryLink?.entry === 'paid') return REPORT_STORY_UPGRADE_PRICE;
+  return reportHasReport() ? REPORT_BASE_PRICE_WITH_REPORT : REPORT_BASE_PRICE;
+}
+
 function updateReportPricePreview(){
   const box = $('#reportPricePreview');
   const n = reportPersonaCount();
-  const hasReport = $('#rHasReport').checked;
-  const base = hasReport ? REPORT_BASE_PRICE_WITH_REPORT : REPORT_BASE_PRICE;
-  const total = base + reportOptionsTotal(n);
-  const totalOrig = REPORT_BASE_PRICE_ORIG + n * REPORT_OPTION_NOMINAL_PRICE;
+  const total = reportBasePrice() + reportOptionsTotal(n);
+  const origBase = reportStoryLink?.entry === 'paid' ? REPORT_BASE_PRICE : REPORT_BASE_PRICE_ORIG;   // 코드 연계는 '정가 대비'가 아니라 '80,000원 대비' 차감이다
+  const totalOrig = origBase + n * REPORT_OPTION_NOMINAL_PRICE;
   box.innerHTML = `<s>${won(totalOrig)}</s> <strong>${won(total)}</strong>`
     + (n > 0 ? ` <em>(기본 리포트 + 추가 옵션 ${n}개)</em>` : ` <em>(기본 리포트)</em>`)
-    + (hasReport ? ` <em>· 결과지 보유 할인 적용</em>` : '');
+    + (reportStoryLink?.entry === 'paid' ? ` <em>· 진단 코드 결제분 차감</em>`
+      : reportHasReport() ? ` <em>· 결과지 보유 할인 적용</em>` : '')
+    + creditPreviewHtml('report', total);
 }
 
 async function submitReportOrder(ev){
@@ -824,16 +1000,18 @@ async function submitReportOrder(ev){
   const leftover = $('#rCustomPersona').value.trim();
   if(leftover){ reportState.customList.push(leftover); $('#rCustomPersona').value=''; renderCustomPersonaList(); }
 
+  const link = reportStoryLink;
+  const linkedReport = link?.entry === 'has_report';   // 사연에 올린 결과지를 그대로 쓴다 — 업로드 생략
   const wantReport = $('#rHasReport').checked;
   const file = $('#rReportFile').files[0] || null;
-  if(wantReport && !file){
+  if(!linkedReport && wantReport && !file){
     return fail(msg,'강점 진단 결과지 파일을 업로드해 주세요.');
   }
 
   const personaList = [...reportState.personas].map(k=> PERSONAS[k].label).concat(reportState.customList);
   const n = reportPersonaCount();
-  const hasReport = !!(wantReport && file);
-  const basePrice = hasReport ? REPORT_BASE_PRICE_WITH_REPORT : REPORT_BASE_PRICE;
+  const hasReport = linkedReport || !!(wantReport && file);
+  const basePrice = reportBasePrice();
   const addonPrice = reportOptionsTotal(n);
   const total = basePrice + addonPrice;
 
@@ -849,11 +1027,16 @@ async function submitReportOrder(ev){
     has_report: hasReport,
     status: 'pending'
   };
+  if(linkedReport) row.report_path = link.report_path;
+  if(link?.entry === 'paid') row.story_payment_id = link.story_payment_id;
+  let payAmount;
+  try{ payAmount = applyCreditToRow('report', row, total); }
+  catch(e){ return fail(msg,`적립금은 결제 금액이 ${won(creditOff('report'))}보다 큰 신청에 쓸 수 있어요. 적립금 코드를 지우고 신청해 주세요.`); }
 
   const btn = $('#reportSubmitBtn'); btn.disabled=true; btn.textContent='접수 중…';
   try{
     // 결과지 업로드를 결제보다 먼저 — 모바일 리다이렉트 복귀 시 File 객체가 유실되기 때문
-    if(hasReport){
+    if(hasReport && !row.report_path){
       btn.textContent='결과지 업로드 중…';
       row.report_path = await db.uploadReport(file);
     }
@@ -863,7 +1046,7 @@ async function submitReportOrder(ev){
       stashPendingOrder('report', row);   // 모바일 리다이렉트 복귀용
       try{
         const pay = await requestPortonePayment({
-          amount: total, orderName: '미라휴브 강점 리포트',
+          amount: payAmount, orderName: '미라휴브 강점 리포트',
           customer: { name, phone, email }
         });
         row.payment_id = pay.paymentId;
@@ -883,14 +1066,12 @@ async function submitReportOrder(ev){
       await db.createReportOrder(row);
     }
     clearPendingOrder();
+    clearStoryLink();
     msg.className='form-msg ok';
-    msg.textContent = hasReport
-      ? '리포트 신청이 접수되었습니다. 업로드해 주신 결과지를 바탕으로 다음날 리포트를 보내드릴게요. 감사합니다.'
-      : (PAYMENT_ENABLED
-        ? '결제가 완료되어 리포트 신청이 접수되었습니다. 강점 진단 테스트 코드를 곧 보내드릴게요. 감사합니다.'
-        : '리포트 신청이 접수되었습니다. 강점 진단 테스트 코드를 곧 보내드릴게요. 감사합니다.');
+    msg.textContent = reportOkText(row);
     showNotice(msg.textContent);
     $('#reportOrderForm').reset();
+    resetCreditField('report');
     reportState.personas.clear();
     reportState.customList = [];
     $$('#personaPick .persona').forEach(p=> p.classList.remove('active'));
@@ -954,6 +1135,7 @@ function initPairReportOrder(){
   });
 
   updatePairPersonLabels();
+  mountCreditField('pair', '#pairPricePreview', updatePairPricePreview);
   updatePairPricePreview();
   $('#pairOrderForm').addEventListener('submit', submitPairReportOrder);
   const sb=$('#pairSubmitBtn'); if(sb) sb.textContent = PAIR_SUBMIT_LABEL;
@@ -973,7 +1155,8 @@ function updatePairPricePreview(){
   const total = pairReportPrice(p1, p2);
   const box = $('#pairPricePreview');
   box.innerHTML = `<s>${won(PAIR_REPORT_PRICE_ORIG)}</s> <strong>${won(total)}</strong>`
-    + (p1 || p2 ? ` <em>· 결과지 보유 할인 적용</em>` : '');
+    + (p1 || p2 ? ` <em>· 결과지 보유 할인 적용</em>` : '')
+    + creditPreviewHtml('pair', total);
 }
 
 async function submitPairReportOrder(ev){
@@ -1016,6 +1199,9 @@ async function submitPairReportOrder(ev){
     total_price: total,
     status: 'pending'
   };
+  let payAmount;
+  try{ payAmount = applyCreditToRow('pair', row, total); }
+  catch(e){ return fail(msg,`적립금은 결제 금액이 ${won(creditOff('pair'))}보다 큰 신청에 쓸 수 있어요. 적립금 코드를 지우고 신청해 주세요.`); }
 
   const btn=$('#pairSubmitBtn'); btn.disabled=true; btn.textContent='접수 중…';
   try{
@@ -1029,7 +1215,7 @@ async function submitPairReportOrder(ev){
       stashPendingOrder('pair', row);   // 모바일 리다이렉트 복귀용
       try{
         const pay = await requestPortonePayment({
-          amount: total, orderName: '미라휴브 관계 리포트',
+          amount: payAmount, orderName: '미라휴브 관계 리포트',
           customer: { name:p1Name, phone:p1Phone, email:p1Email }
         });
         row.payment_id = pay.paymentId;
@@ -1055,6 +1241,7 @@ async function submitPairReportOrder(ev){
       : '관계 리포트 신청이 접수되었습니다. 필요한 분께는 강점 진단 테스트 코드를 곧 보내드릴게요. 감사합니다.';
     showNotice(msg.textContent);
     $('#pairOrderForm').reset();
+    resetCreditField('pair');
     pairState.rel=null; pairState.org=null;
     $$('#relPick .rel,#orgSubPick .org').forEach(b=> b.classList.remove('active'));
     $('#orgSubPick').hidden = true;
@@ -1108,6 +1295,8 @@ function initAdmin(){
     $('#panelPairReports').hidden = tab!=='pairReports';
     $('#panelStories').hidden = tab!=='stories';
     $('#panelBlocks').hidden = tab!=='blocks';
+    $('#panelCredits').hidden = tab!=='credits';
+    if(tab==='credits') loadCredits();
     if(tab==='bookings') loadBookings();
     if(tab==='blocks') loadBlocks();
     if(tab==='reports') loadReportOrders();
@@ -1134,6 +1323,7 @@ function initAdmin(){
   $('#calNext').addEventListener('click', ()=> shiftMonth(1));
   $('#fullDayBtn').addEventListener('click', toggleFullDay);
   $('#historyClose').addEventListener('click', ()=> $('#historyModal').hidden=true);
+  $('#ciIssue')?.addEventListener('click', issueCreditFromForm);
 }
 
 function handleHash(){
@@ -1294,15 +1484,21 @@ function bookingCard(b){
 }
 
 /* 결제 금액 줄 (어드민) */
+/* 적립금을 쓴 주문이면 가격 줄 뒤에 붙는다 — 실제 결제액 = 금액 − 적립금 */
+function creditNote(o, amount){
+  if(!(o.credit_amount > 0)) return '';
+  return ` · 🎟 적립금 −${won(o.credit_amount)} (${esc(o.credit_code||'')}) → 실결제 <strong>${won((amount||0) - o.credit_amount)}</strong>`;
+}
+
 function priceRow(b){
   if(b.final_price == null && b.base_price == null) return '';
   const paidTag = b.payment_status==='paid'
     ? ` · <span style="color:#1a7a4a;font-weight:600;">결제완료${b.pay_method?'('+({card:'카드',kakaopay:'카카오페이',naverpay:'네이버페이'}[b.pay_method]||b.pay_method)+')':''}</span>`
     : '';
   if(b.discount_rate > 0){
-    return `<div class="bk-price">💳 <strong>${won(b.final_price)}</strong> <span class="bk-strike">${won(b.base_price)}</span> · 결과지 40% 할인${b.report_path?' · 결과지 첨부됨':''}${paidTag}</div>`;
+    return `<div class="bk-price">💳 <strong>${won(b.final_price)}</strong> <span class="bk-strike">${won(b.base_price)}</span> · 결과지 40% 할인${b.report_path?' · 결과지 첨부됨':''}${creditNote(b, b.final_price)}${paidTag}</div>`;
   }
-  return `<div class="bk-price">💳 ${won(b.final_price!=null?b.final_price:b.base_price)}${paidTag}</div>`;
+  return `<div class="bk-price">💳 ${won(b.final_price!=null?b.final_price:b.base_price)}${creditNote(b, b.final_price!=null?b.final_price:b.base_price)}${paidTag}</div>`;
 }
 
 function flash(btn,t){ const o=btn.textContent; btn.textContent=t; setTimeout(()=>btn.textContent=o,1200); }
@@ -1331,14 +1527,16 @@ function reportOrderCard(o){
   const personas = (o.personas||[]).length ? (o.personas||[]).join(', ') : '없음';
   const paidTag = o.payment_status==='paid'
     ? ` · <span style="color:#1a7a4a;font-weight:600;">결제완료</span>` : '';
-  const prepHtml = o.has_report
+  const prepHtml = o.story_payment_id
+    ? `<div class="bk-prep ok">🔗 고강해 진단코드 결제 연계 · 코드는 사연 쪽에서 발송 — 결과지는 사연 업로드로 도착</div>`
+    : o.has_report
     ? `<div class="bk-prep ok">📎 결과지 업로드 완료 · 테스트코드 발송·테스트완료 단계 생략</div>`
     : (active
       ? (o.prep_done
           ? `<div class="bk-prep ok">✓ 테스트 완료 확인됨</div>`
           : `<div class="bk-prep wait">· 테스트 완료 대기 중</div>`)
       : '');
-  const prepBtn = (active && !o.has_report)
+  const prepBtn = (active && !o.has_report && !o.story_payment_id)
     ? `<button class="mini-btn ghost act-prep">${o.prep_done?'확인 취소':'테스트 완료 표시'}</button>` : '';
   const reportBtn = o.report_path ? `<button class="mini-btn ghost act-report">결과지 보기</button>` : '';
 
@@ -1354,7 +1552,7 @@ function reportOrderCard(o){
     </div>
     ${appliedAtHtml(o)}
     <div class="bk-contact">${esc(o.customer_phone)} · ${esc(o.customer_email)}</div>
-    <div class="bk-price">💳 <strong>${won(o.total_price)}</strong>${paidTag}</div>
+    <div class="bk-price">💳 <strong>${won(o.total_price)}</strong>${creditNote(o, o.total_price)}${paidTag}</div>
     <div class="bk-purpose"><strong>추가 옵션</strong> — ${esc(personas)}</div>
     ${prepHtml}
     <div class="bk-actions">
@@ -1441,7 +1639,10 @@ function buildReportMail(o, type='received'){
   const intro = confirmed
     ? `강점 리포트 신청이 확정되었습니다. 아래 내용을 확인해 주세요.`
     : `강점 리포트 신청이 접수되었습니다. 아래 내용을 확인해 주세요.`;
-  const guide = o.has_report
+  const guide = o.story_payment_id
+    ? [ `고강해 사연으로 보내드리는 강점 진단 코드로 진단을 마치신 뒤, 함께 받으신 업로드 링크로 결과지를 올려주세요.`,
+        `결과지가 도착하면 다음날 리포트를 만들어 보내드립니다.` ]
+    : o.has_report
     ? [ `보내주신 강점 진단(갤럽 CliftonStrengths 34개 전체) 결과지를 잘 받았습니다.`,
         `별도의 테스트 코드 발송·진단 없이, 보내주신 결과를 바탕으로 다음날 리포트를 만들어 보내드립니다.` ]
     : [ `리포트 생성을 위해 갤럽에서 강점 진단(CliftonStrengths) 테스트 코드를 발급해 드렸습니다.`,
@@ -1456,7 +1657,9 @@ function buildReportMail(o, type='received'){
     intro,
     ``,
     `추가 옵션 · ${personas}`,
-    `결제 금액 · ${won(o.total_price)}`,
+    o.credit_amount > 0
+      ? `결제 금액 · ${won(o.total_price - o.credit_amount)} (적립금 ${won(o.credit_amount)} 사용)`
+      : `결제 금액 · ${won(o.total_price)}`,
     ``,
     ...guide,
     ``,
@@ -1540,7 +1743,7 @@ function pairReportOrderCard(o){
     ${appliedAtHtml(o)}
     <div class="bk-contact">${esc(personTag(o.person1_role, o.person1_name))} · ${esc(o.person1_phone)} · ${esc(o.person1_email)}</div>
     <div class="bk-contact">${esc(personTag(o.person2_role, o.person2_name))} · ${esc(o.person2_phone)} · ${esc(o.person2_email)}</div>
-    <div class="bk-price">💳 <strong>${won(o.total_price)}</strong>${paidTag}</div>
+    <div class="bk-price">💳 <strong>${won(o.total_price)}</strong>${creditNote(o, o.total_price)}${paidTag}</div>
     ${personPrepLine(o.person1_name, o.person1_role, o.person1_has_report)}
     ${personPrepLine(o.person2_name, o.person2_role, o.person2_has_report)}
     <div class="bk-actions">
@@ -1823,7 +2026,8 @@ function buildMail(b, type='received'){
   }
   const costLine = (b.discount_rate > 0)
     ? `비용 · ${won(b.final_price)} (정가 ${won(b.base_price)}에서 40% 할인 적용)`
-    : `비용 · ${b.final_price!=null||b.base_price!=null ? won(b.final_price!=null?b.final_price:b.base_price) : '상담 후 안내'}`;
+    : `비용 · ${b.final_price!=null||b.base_price!=null ? won(b.final_price!=null?b.final_price:b.base_price) : '상담 후 안내'}`
+    + (b.credit_amount > 0 ? ` · 적립금 ${won(b.credit_amount)} 사용 → 결제 ${won((b.final_price||0) - b.credit_amount)}` : '');
   // 코드포함(테스트) 고객에게만 24시간 전 테스트 미완료 자동취소 안내
   const cancelNote = b.has_report
     ? `변경 또는 취소는 상담 24시간 전까지 가능합니다.`
@@ -1932,6 +2136,7 @@ async function submitStory(ev){
     consent_broadcast: true,
     consent_privacy: true,
     consent_research: $('#stConsentResearch').checked,
+    consent_marketing: $('#stConsentMarketing').checked,
     status: 'received'
   };
 
@@ -1972,10 +2177,11 @@ async function submitStory(ev){
       await db.createStorySubmission(row);      // free_draw
     }
 
-    const okText = storyStatusText(storyEntry);
+    const entry = storyEntry;
+    const okText = storyStatusText(entry);
     msg.className='form-msg ok';
     msg.textContent = okText;
-    showNotice(okText);
+    showStoryOffer(entry, storyHandoffFrom(entry, row));
     resetStoryForm();
   }catch(err){
     if(err && err.message==='NOT_CONFIGURED') fail(msg,'접수 설정이 아직 완료되지 않았습니다. 잠시 후 다시 시도해 주세요.');
@@ -1992,6 +2198,68 @@ function storyStatusText(entry){
   if(entry === 'paid')
     return '결제가 완료되었습니다. 강점 진단 코드와 결과지 업로드 링크를 이메일로 곧 보내드릴게요. 고맙습니다.';
   return '이야기를 잘 받았습니다. 매달 두 분께 무료 진단을 보내드리는데, 뽑히시면 이메일로 연락드릴게요. 고맙습니다.';
+}
+
+/* 접수 직후 리포트 제안 — 사연이 '내 강점이 궁금하다'는 가장 뜨거운 순간이라 여기서 다리를 놓는다.
+   화면 안내일 뿐 광고 전송이 아니므로 수신 동의와 무관하다. 경로마다 제안이 다르다.
+     has_report : 올린 결과지로 바로 — 40,000원(결과지 보유가)
+     paid       : 코드 값을 빼고 리포트만 — 30,000원
+     free_draw  : 추첨을 기다리지 않고 코드+리포트 — 80,000원 */
+const STORY_OFFERS = {
+  has_report: { title:'선정과 별개로, 지금 바로 읽어드릴 수 있어요',
+    body:'올려주신 결과지로 나만의 강점 리포트를 만들어 드립니다. 파일을 다시 올리실 필요 없이, 결과지 보유 할인가로 받아보세요.',
+    orig: REPORT_BASE_PRICE_ORIG, price: REPORT_BASE_PRICE_WITH_REPORT },
+  paid:       { title:'진단을 마치면, 리포트까지 받아보세요',
+    body:'방금 결제하신 진단 코드 값을 빼고 리포트만 더하실 수 있어요. 진단 결과지를 올려주시면 다음날 리포트를 보내드립니다.',
+    orig: REPORT_BASE_PRICE, price: REPORT_STORY_UPGRADE_PRICE },
+  free_draw:  { title:'추첨을 기다리지 않고 바로 알아보기',
+    body:'진단 코드와 강점 리포트를 함께 받아보세요. 남겨주신 이야기는 추첨과 영상 선정 대상에 그대로 남아 있고, 나중에 추첨에 뽑히시면 진단 코드 값 50,000원을 적립금으로 드려요.',
+    orig: REPORT_BASE_PRICE_ORIG, price: REPORT_BASE_PRICE }
+};
+
+function storyHandoffFrom(entry, row){
+  return {
+    entry,
+    email: row.contact_email,
+    name:  row.applicant_name  || '',
+    phone: row.applicant_phone || '',
+    report_path: entry === 'has_report' ? row.report_path : undefined,
+    story_payment_id: entry === 'paid' ? row.payment_id : undefined
+  };
+}
+
+function showStoryOffer(entry, handoff){
+  const o = STORY_OFFERS[entry];
+  if(!o){ showNotice(storyStatusText(entry)); return; }
+  stashStoryHandoff(handoff);
+  let m = $('#storyOfferModal');
+  if(!m){
+    m = document.createElement('div');
+    m.className = 'modal';
+    m.id = 'storyOfferModal';
+    m.innerHTML = `<div class="modal-box notice-box offer-box" role="dialog" aria-modal="true" aria-labelledby="offerTitle">
+        <p class="offer-thanks" id="offerThanks"></p>
+        <div class="offer-card">
+          <div class="offer-eyebrow">MIRA HUVE STRENGTH REPORT</div>
+          <h3 id="offerTitle"></h3>
+          <p id="offerBody"></p>
+          <div class="offer-price"><s id="offerOrig"></s> <strong id="offerPrice"></strong></div>
+          <a class="btn-primary full" id="offerGo" href="report-apply.html?from=story">내 강점 리포트 받기</a>
+        </div>
+        <button type="button" class="offer-skip" id="offerSkip">괜찮아요, 다음에 할게요</button>
+      </div>`;
+    document.body.appendChild(m);
+    const skip = ()=>{ clearStoryHandoff(); m.hidden = true; location.href = 'index.html'; };
+    m.querySelector('#offerSkip').addEventListener('click', skip);
+    m.addEventListener('click', e=>{ if(e.target === m) skip(); });
+  }
+  m.querySelector('#offerThanks').textContent = storyStatusText(entry);
+  m.querySelector('#offerTitle').textContent  = o.title;
+  m.querySelector('#offerBody').textContent   = o.body;
+  m.querySelector('#offerOrig').textContent   = won(o.orig);
+  m.querySelector('#offerPrice').textContent  = won(o.price);
+  m.hidden = false;
+  m.querySelector('#offerGo').focus({ focusVisible:false });
 }
 
 function resetStoryForm(){
@@ -2058,6 +2326,8 @@ const STORY_STATUS_LABEL = { received:'접수', shortlisted:'후보', selected:'
 const STORY_STAGE_LABEL  = { none:'결과지 없음', paid:'결제완료 · 코드 대기', code_sent:'코드 발송함', ready:'결과지 도착' };
 const STORY_ENTRY_LABEL  = { has_report:'결과지 보유', paid:'진단 구매', free_draw:'무료 추첨 대기' };
 let allStorySubmissions = [];
+let storyPaidEmails = new Set();
+let allCredits = [];
 let currentStoryFilter = 'all';
 
 /* SC 번호 — 접수 순서가 아니라 '채택 순서' 연번이다. 이미 쓰인 번호의 최대값+1을 제안한다. */
@@ -2082,7 +2352,14 @@ function episodeNoOwner(no, exceptId){                     // 같은 번호를 �
 async function loadStorySubmissions(){
   const list=$('#storyList'); list.innerHTML='<p class="muted">불러오는 중…</p>';
   if(!CONFIGURED){ list.innerHTML='<p class="muted">Supabase 키 입력 후 이용할 수 있습니다.</p>'; return; }
-  try{ allStorySubmissions = await db.listStorySubmissions(); renderStorySubmissions(); }
+  try{
+    [allStorySubmissions, storyPaidEmails, allCredits] = await Promise.all([
+      db.listStorySubmissions(),
+      db.paidOrderEmails().catch(()=> new Set()),
+      db.listCredits().catch(()=> [])
+    ]);
+    renderStorySubmissions();
+  }
   catch(e){ list.innerHTML='<p class="muted">불러오기 실패. 테이블/키 설정을 확인해 주세요.</p>'; console.error(e); }
 }
 
@@ -2106,6 +2383,7 @@ function storyPlainText(s){
     `맥락 : ${[s.age_band, s.job_band].filter(Boolean).join(' · ') || '미기재'}`,
     `결과지 : ${s.report_stage==='ready' ? '있음' : STORY_STAGE_LABEL[s.report_stage]||s.report_stage}`,
     `연구 축적 동의 : ${s.consent_research ? '예' : '아니오'}`,
+    `광고 수신 동의 : ${s.consent_marketing ? '예' : '아니오'}`,
     ``,
     `듣고 싶은 질문 : ${s.question||''}`,
     ``,
@@ -2125,10 +2403,19 @@ function storySubmissionCard(s){
   const researchLine = s.consent_research
     ? `<div class="bk-prep ok">🗄 연구 축적 동의 — 위키 인제스트 가능</div>`
     : `<div class="bk-prep wait">🗄 연구 축적 미동의 — 위키에 넣지 않는다</div>`;
+  const marketingLine = s.consent_marketing
+    ? `<div class="bk-prep ok">📮 광고성 정보 수신 동의 — 리포트 안내 메일 가능</div>` : '';
   const paidLine = s.payment_status==='paid'
     ? `<div class="bk-price">💳 <strong>${won(s.price||STORY_CODE_PRICE)}</strong> · <span style="color:#1a7a4a;font-weight:600;">결제완료</span>${s.applicant_name ? ' · '+esc(s.applicant_name)+(s.applicant_phone ? ' · '+esc(s.applicant_phone) : '') : ''}</div>`
     : '';
   const drawLine = s.draw_won_at ? `<div class="bk-prep ok">🎁 무료 추첨 당첨</div>` : '';
+  // 무료 추첨 신청자가 기다리지 않고 리포트를 산 경우 — 당첨되면 코드 대신 적립금을 준다
+  const bought = s.entry_type==='free_draw' && storyPaidEmails.has(String(s.contact_email||'').trim().toLowerCase());
+  const storyCredit = allCredits.find(c=> c.story_id === s.id);
+  const boughtLine = !bought ? '' : storyCredit
+    ? `<div class="bk-prep ok">🎟 적립금 발급됨 · ${esc(storyCredit.code)} · ${won(storyCredit.amount)}${storyCredit.used_at ? ' · 사용함' : ''}</div>`
+    : `<div class="bk-prep wait">🧾 이 이메일로 리포트를 이미 샀어요 — 당첨되면 코드 대신 적립금 ${won(STORY_CODE_PRICE)}을 드려요</div>`;
+  const creditBtn = (bought && s.draw_won_at && !storyCredit) ? `<button class="mini-btn act-credit">적립금 ${won(STORY_CODE_PRICE)} 발급</button>` : '';
   const repBtn  = s.report_path ? `<button class="mini-btn ghost act-report">결과지 열기</button>` : '';
   const drawBtn = (s.entry_type==='free_draw' && !s.draw_won_at) ? `<button class="mini-btn act-draw">무료 추첨 당첨 처리</button>` : '';
 
@@ -2149,7 +2436,9 @@ function storySubmissionCard(s){
     ${paidLine}
     ${stageLine}
     ${drawLine}
+    ${boughtLine}
     ${researchLine}
+    ${marketingLine}
     <div class="bk-actions">
       <select class="st-sel" title="제작 단계">
         ${['received','shortlisted','selected','aired','declined'].map(v=>`<option value="${v}" ${v===s.status?'selected':''}>${STORY_STATUS_LABEL[v]}</option>`).join('')}
@@ -2162,6 +2451,7 @@ function storySubmissionCard(s){
       <button class="mini-btn ghost act-mail-select">선정 안내 메일</button>
       <button class="mini-btn ghost act-mail-thanks">접수 확인 메일</button>
       ${drawBtn}
+      ${creditBtn}
       ${repBtn}
     </div>
     <div class="bk-memo">
@@ -2241,10 +2531,25 @@ function storySubmissionCard(s){
 
   const drawEl = el.querySelector('.act-draw');
   if(drawEl) drawEl.addEventListener('click', async ()=>{
-    if(!confirm(`${s.nickname} 님을 이번 달 무료 진단 당첨자로 처리할까요?\n처리 후 "코드 발송 메일"로 코드와 업로드 링크를 보내주세요.`)) return;
+    const boughtNow = storyPaidEmails.has(String(s.contact_email||'').trim().toLowerCase());
+    if(!confirm(boughtNow
+      ? `${s.nickname} 님을 이번 달 무료 진단 당첨자로 처리할까요?\n이 분은 이미 리포트를 사서 진단 코드가 필요 없어요. 처리 후 "적립금 발급" 버튼으로 ${won(STORY_CODE_PRICE)} 적립금을 보내주세요.`
+      : `${s.nickname} 님을 이번 달 무료 진단 당첨자로 처리할까요?\n처리 후 "코드 발송 메일"로 코드와 업로드 링크를 보내주세요.`)) return;
     const patch = { draw_won_at: new Date().toISOString() };
     try{ await db.updateStorySubmission(s.id, patch); Object.assign(s, patch); renderStorySubmissions(); }
     catch(err){ alert('당첨 처리 실패'); console.error(err); }
+  });
+
+  const creditEl = el.querySelector('.act-credit');
+  if(creditEl) creditEl.addEventListener('click', async ()=>{
+    const name = s.applicant_name || s.nickname || '';
+    if(!confirm(`${name} 님(${s.contact_email})께 적립금 ${won(STORY_CODE_PRICE)} 코드를 발급하고 안내 메일을 쓸까요?`)) return;
+    creditEl.disabled = true;
+    try{
+      const c = await issueCredit({ recipient_name: name, recipient_email: s.contact_email, amount: STORY_CODE_PRICE,
+        reason: '고강해 무료 추첨 당첨 — 이미 리포트를 구매해 진단 코드 대신 적립금', story_id: s.id });
+      allCredits.unshift(c); renderStorySubmissions();
+    }catch(err){ alert('적립금 발급 실패 — DB 설정(2026-11-29 SQL)을 확인해 주세요.'); console.error(err); creditEl.disabled = false; }
   });
 
   const repEl = el.querySelector('.act-report');
@@ -2318,6 +2623,117 @@ function buildStoryMail(s, type='received'){
 
   return 'https://mail.google.com/mail/?view=cm&fs=1'
     + '&to=' + encodeURIComponent(s.contact_email)
+    + '&su=' + encodeURIComponent(subject)
+    + '&body=' + encodeURIComponent(lines.join('\n'));
+}
+
+/* =========================================================
+   어드민 · 적립금
+   ========================================================= */
+const CREDIT_CODE_CHARS = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';   // 헷갈리는 0·O·1·I 제외
+function genCreditCode(){
+  const b = crypto.getRandomValues(new Uint8Array(8));
+  const ch = [...b].map(x=> CREDIT_CODE_CHARS[x % CREDIT_CODE_CHARS.length]).join('');
+  return `MH-${ch.slice(0,4)}-${ch.slice(4)}`;
+}
+
+/* 발급 + 안내 메일 작성창 열기. 코드가 겹치면(극히 드묾) 한 번 더 만든다 */
+async function issueCredit({ recipient_name, recipient_email, amount, reason, story_id }){
+  let c, lastErr;
+  for(let i=0; i<3 && !c; i++){
+    try{ c = await db.createCredit({ code: genCreditCode(), amount, recipient_name, recipient_email, reason, story_id: story_id || null }); }
+    catch(e){ lastErr = e; if(!String(e?.code||'').startsWith('23505')) break; }
+  }
+  if(!c) throw lastErr;
+  const w = window.open(buildCreditMail(c), '_blank');
+  if(!w) alert(`적립금 코드: ${c.code}\n팝업이 차단되어 메일 작성창을 열지 못했어요. 코드를 직접 안내해 주세요.`);
+  return c;
+}
+
+async function issueCreditFromForm(){
+  const msg = $('#ciMsg');
+  const name = $('#ciName').value.trim(), email = $('#ciEmail').value.trim();
+  const amount = parseInt($('#ciAmount').value, 10), reason = $('#ciReason').value.trim();
+  if(!email || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)){ msg.textContent = '이메일을 확인해 주세요.'; return; }
+  if(!(amount >= 1000)){ msg.textContent = '금액은 1,000원 이상이어야 해요.'; return; }
+  if(!confirm(`${name||email} 님께 적립금 ${won(amount)} 코드를 발급할까요?`)) return;
+  const btn = $('#ciIssue'); btn.disabled = true; msg.textContent = '발급 중…';
+  try{
+    const c = await issueCredit({ recipient_name: name, recipient_email: email, amount, reason });
+    msg.textContent = `발급했어요: ${c.code}`;
+    ['#ciName','#ciEmail','#ciReason'].forEach(s=> $(s).value=''); $('#ciAmount').value = 50000;
+    loadCredits();
+  }catch(e){ console.error(e); msg.textContent = '발급 실패 — DB 설정(2026-11-29 SQL)을 확인해 주세요.'; }
+  finally{ btn.disabled = false; }
+}
+
+async function loadCredits(){
+  const list = $('#creditList'); list.innerHTML = '<p class="muted">불러오는 중…</p>';
+  try{ allCredits = await db.listCredits(); }
+  catch(e){ list.innerHTML = '<p class="muted">불러오기 실패 — DB 설정(2026-11-29 SQL)을 확인해 주세요.</p>'; console.error(e); return; }
+  if(!allCredits.length){ list.innerHTML = '<p class="muted">발급한 적립금이 없습니다.</p>'; return; }
+  list.innerHTML = '';
+  allCredits.forEach(c=> list.appendChild(creditCard(c)));
+}
+
+function creditStatus(c){
+  if(c.used_at) return { label:'사용함', cls:'completed' };
+  if(new Date(c.expires_at).getTime() <= Date.now()) return { label:'만료', cls:'cancelled' };
+  return { label:'미사용', cls:'confirmed' };
+}
+
+function creditCard(c){
+  const st = creditStatus(c);
+  const el = document.createElement('div');
+  el.className = `bk-card s-${st.cls}`;
+  el.innerHTML = `
+    <div class="bk-top">
+      <div>
+        <div class="bk-name">${esc(c.code)}</div>
+        <div class="bk-svc">${won(c.amount)} · ${esc(c.recipient_name||'')} ${esc(c.recipient_email||'')}</div>
+      </div>
+      <span class="bk-badge">${st.label}</span>
+    </div>
+    <div class="bk-contact">발급 ${String(c.issued_at).slice(0,10)} · 사용기한 ${String(c.expires_at).slice(0,10)}${c.used_at ? ' · 사용 '+String(c.used_at).slice(0,10)+' ('+esc(c.used_kind||'')+')' : ''}</div>
+    ${c.reason ? `<div class="bk-question">${esc(c.reason)}</div>` : ''}
+    <div class="bk-actions">
+      <button class="mini-btn ghost act-copy">코드 복사</button>
+      ${c.used_at ? '' : '<button class="mini-btn ghost act-mail">안내 메일 다시 쓰기</button>'}
+    </div>`;
+  el.querySelector('.act-copy').addEventListener('click', e=>{ navigator.clipboard?.writeText(c.code); flash(e.target,'복사됨'); });
+  el.querySelector('.act-mail')?.addEventListener('click', ()=>{ window.open(buildCreditMail(c), '_blank'); });
+  return el;
+}
+
+function buildCreditMail(c){
+  const name = c.recipient_name || '';
+  const fromStory = !!c.story_id;
+  const subject = fromStory
+    ? '[MIRA HUVE] 고강해 무료 추첨에 당첨되셨어요 — 적립금을 보내드립니다'
+    : '[MIRA HUVE] 적립금 코드를 보내드립니다';
+  const lines = [
+    `안녕하세요, ${name} 님.`,
+    fromStory
+      ? `보내주신 이야기가 이번 달 고강해 무료 강점 진단에 당첨되셨습니다. 축하드립니다!`
+      : `미라휴브 적립금 코드를 보내드립니다.`,
+    fromStory
+      ? `이미 리포트를 신청하시면서 강점 진단을 마치셨기에, 진단 코드 대신 그 값 ${won(c.amount)}을 적립금으로 드립니다.`
+      : '',
+    ``,
+    `■ 적립금 코드 : ${c.code}`,
+    `■ 금액 : ${won(c.amount)}`,
+    `■ 사용기한 : ${String(c.expires_at).slice(0,10)}까지`,
+    ``,
+    `쓰는 방법`,
+    `· mirahuve.com 에서 상담 예약, 강점 리포트, 관계 리포트를 신청하실 때 '적립금 코드' 칸에 넣고 [적용]을 눌러 주세요.`,
+    `· 한 번에 전액 사용하며, 결제 금액이 ${won(c.amount)}보다 큰 신청에 쓸 수 있어요.`,
+    `· 현금으로 바꿔 드리지는 않아요. 가족·친구에게 코드를 선물하셔도 괜찮습니다.`,
+    ``,
+    `세상은 바꿀 수 없지만, 당신의 세상은 바꿀 수 있습니다.`,
+    `MIRA HUVE`
+  ].filter((l,i,a)=> !(l==='' && a[i-1]===''));
+  return 'https://mail.google.com/mail/?view=cm&fs=1'
+    + '&to=' + encodeURIComponent(c.recipient_email||'')
     + '&su=' + encodeURIComponent(subject)
     + '&body=' + encodeURIComponent(lines.join('\n'));
 }
