@@ -518,3 +518,7 @@ footer .small{font-size:10px;letter-spacing:0.3em;margin-top:20px;opacity:0.8;fo
   border:1px solid rgba(13,20,36,0.15);border-radius:6px;
   font-family:var(--font);font-size:13px;
 }
+
+/* 하단 사업자 정보: 휴대폰에서 항목이 중간에 끊기지 않게 */
+.footer-biz{word-break:keep-all;}
+.footer-biz .nw{white-space:nowrap;}
