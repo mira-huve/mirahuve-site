@@ -553,3 +553,6 @@ footer .small{font-size:10px;letter-spacing:0.3em;margin-top:20px;opacity:0.8;fo
 .credit-issue-row{display:flex;gap:8px;flex-wrap:wrap;}
 .credit-issue input{flex:1;min-width:140px;padding:9px 12px;border:1px solid rgba(13,20,36,0.2);border-radius:8px;font:inherit;font-size:14px;}
 .credit-issue .mini-btn{align-self:flex-start;}
+
+/* 갤럽 상표·비제휴 고지 (2026-11-29, 갤럽 ProductTerms 고지 의무) */
+.footer-gallup{margin:12px auto 0;max-width:640px;font-size:10.5px;line-height:1.7;opacity:.55;word-break:keep-all;}
